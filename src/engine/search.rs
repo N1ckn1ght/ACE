@@ -32,7 +32,8 @@ pub struct Search {
     cached_cnt:         u64,
     cache_size_bits:    u8,
     cache_mask:         u64,
-    
+    pub hash_rt:        u8,                     // force rewrite deep hashes when hash_rt+1 is reached
+
     /* Cache for already made in board moves to track drawish positions */
     history_vec:		Vec<u64>,				// previous board hashes stored here to call more quick hash_iter() function
     history_set:		HashMap<u64, u8>,   	// for fast checking if this position had occured before in this line
@@ -65,7 +66,7 @@ impl Search {
         let zobrist = Zobrist::default();
         let mut cache_perm_vec = Vec::with_capacity(DEFAULT_VEC_CAPACITY);
         cache_perm_vec.push(zobrist.cache_new(&board));
-        let cache_size_bits = EvalHash::calc_cache_size_bits_from_mb(24);
+        let cache_size_bits = EvalHash::calc_cache_size_bits_from_mb(64);
 
         Self {
             board,
@@ -90,6 +91,7 @@ impl Search {
             cur_depth:          0,
             cache_size_bits,
             cache_mask:         (1 << cache_size_bits) - 1,
+            hash_rt:            4,
             searchmoves:        vec![]
         }
     }
@@ -308,55 +310,63 @@ impl Search {
             return eval.eval(&self.board);
         }
 
-        // Disabled, needs more testing (including mate search autotests AND elo strength test)
-        // // Null move prune
-        // // if: 1) not in check, 2) not the first damn node, 3) not the (possible) PV, 4) not search for mate, 5) we have enough depth
-        // if !in_check && !root_node && !self.tpv_flag && depth > 3 && !self.mate_flag {
-        //     // !!! check if the previous move was already a null-move
-        //     // at this point, self.history_vec.len() have to be more than 1
-        //     if self.history_vec[self.history_vec.len() - 2] ^ self.zobrist.hash_turn ^ self.zobrist.hash_en_passant[0] != *self.history_vec.last().unwrap() {
-        //         // the null move itself
-        //         self.board.turn = !self.board.turn;
-        //         self.ply += 1;
-        //         // remove the en passant option manually
-        //         let old_en_passant = self.board.en_passant;
-        //         self.board.en_passant = 0;
+        /* begin of the NULL MOVE prune block */
+        // --- it's a buggy mess. ---
 
-        //         // make the hash for the changed color and pass it as well
-        //         let prev_hash = *self.history_vec.last().unwrap();
-        //         *self.history_set.entry(prev_hash).or_insert(0) += 1;
-        //         self.history_vec.push(prev_hash ^ self.zobrist.hash_turn ^ self.zobrist.hash_en_passant[0]);
+        // if: 1) not in check, 2) not the first damn node, 3) not the PV, 4) not search for mate, 5) we have enough depth 6) we have pieces
+        if !in_check &&
+            !root_node &&
+            beta < alpha + 2 &&
+            depth > 3 &&
+            !self.mate_flag &&
+            (self.board.bbs[N | self.board.turn as usize] | self.board.bbs[B | self.board.turn as usize] | self.board.bbs[R | self.board.turn as usize] | self.board.bbs[Q | self.board.turn as usize]) != 0 {
+            // !!! check if the previous move was already a null-move
+            // at this point, self.history_vec.len() has to be more than 1
+            let old_en_passant = self.board.en_passant;
+            if self.history_vec[self.history_vec.len() - 2] ^ self.zobrist.hash_turn ^ self.zobrist.hash_en_passant[0] ^ self.zobrist.hash_en_passant[old_en_passant] != *self.history_vec.last().unwrap() {
+                // the null move itself
+                self.board.turn = !self.board.turn;
+                self.ply += 1;
+                // remove the en passant option manually
+                self.board.en_passant = 0;
 
-        //         // calc a quick reducted score
-        //         let reduction = 2 + depth / 5;
-        //         let score = -self.search(eval, -beta, -beta + 1, depth - reduction);
+                // make the hash for the changed color and pass it as well
+                let prev_hash = *self.history_vec.last().unwrap();
+                *self.history_set.entry(prev_hash).or_insert(0) += 1;
+                self.history_vec.push(prev_hash ^ self.zobrist.hash_turn ^ self.zobrist.hash_en_passant[0] ^ self.zobrist.hash_en_passant[old_en_passant]);
 
-        //         // restore the original board state
-        //         self.ply -= 1;
-        //         self.board.turn = !self.board.turn;
-        //         self.board.en_passant = old_en_passant;
+                // calc a quick reducted score
+                let reduction = 2 + depth / 5;
+                let score = -self.search(eval, -beta, -beta + 1, depth - reduction);
 
-        //         // remove the null-move from stack
-        //         self.history_vec.pop();
-        //         let count = self.history_set.get_mut(&hash).unwrap();
-        //         if *count == 1 {
-        //             self.history_set.remove(&hash);
-        //         } else {
-        //             *count -= 1;
-        //         }
+                // restore the original board state
+                self.ply -= 1;
+                self.board.turn = !self.board.turn;
+                self.board.en_passant = old_en_passant;
 
-        //         if self.abort.load(Ordering::Relaxed) {
-        //             return 0;
-        //         }
-        //         if score >= beta {
-        //             if score > EVAL_PRE_MATE {
-        //                 // alpha = EVAL_PRE_MATE - 1;
-        //             } else {
-        //                 return score;
-        //             }
-        //         }
-        //     }
-        // }
+                // remove the null-move from stack
+                self.history_vec.pop();
+                let count = self.history_set.get_mut(&hash).unwrap();
+                if *count == 1 {
+                    self.history_set.remove(&hash);
+                } else {
+                    *count -= 1;
+                }
+
+                if self.abort.load(Ordering::Relaxed) {
+                    return 0;
+                }
+                if score >= beta {
+                    if score > EVAL_PRE_MATE {
+                        // alpha = EVAL_PRE_MATE - 1;
+                    } else {
+                        return beta;
+                    }
+                }
+            }
+        }
+
+        /* end of the null move prune block */
 
         let mut moves = self.board.get_legal_moves();
         // uci "go searchmoves" de momento
@@ -384,7 +394,23 @@ impl Search {
         for mov in moves.iter_mut() {
             // additional pre sort flag that could be removed later
             *mov |= MFE_HEURISTIC;
-            
+            if *mov == self.tpv[0][self.ply] {
+                self.tpv_flag = tmp_flag;
+                *mov |= MFE_PV1;
+                continue;
+            }
+            if hash_is_same && *mov == self.cache[hash_index].mov {
+                *mov |= MFE_PV1;
+                continue;
+            }
+            if *mov == self.killer[0][self.ply] {
+                *mov |= MFE_KILLER1;
+                continue;
+            }
+            if *mov == self.killer[1][self.ply] { 
+                *mov |= MFE_KILLER2;
+                continue;
+            }
             if move_get_piece(*mov) | 1 != P2 {
                 // if not a pawn goes into attacked by enemy pawn square, it's probably a poor move (expect it's killer)
                 if self.board.maps.attacks_pawns[self.board.turn as usize][move_get_to(*mov, self.board.turn)] & self.board.bbs[P | !self.board.turn as usize] != 0 {
@@ -398,19 +424,11 @@ impl Search {
                 // derank quiet pawn moves as well (1 square forward from start position)
                 *mov &= !MFE_HEURISTIC;
             }
-
-            if *mov == self.killer[0][self.ply] {
-                *mov |= MFE_KILLER1;
-                continue;
-            }
-            if *mov == self.killer[1][self.ply] { 
-                *mov |= MFE_KILLER2;
-                continue;
-            }
         }
         moves.sort();
         
         let mut hf_cur = HF_LOW;
+        let mut best = 0;
         // a/b with lmr and pv proving
         for (i, mov) in moves.iter().rev().enumerate() {
             self.make_move(*mov);
@@ -441,6 +459,7 @@ impl Search {
             }
             if score > alpha {
                 alpha = score;
+                best = *mov;
                 hf_cur = HF_PRECISE;
 
                 // score is better, use this move as principle (expected) variation
@@ -455,11 +474,11 @@ impl Search {
             
                 if alpha >= beta {
                     // cache usage (1/2)
-                    if hash_is_same || depth > min(self.cache[hash_index].depth, 4) {
+                    if hash_is_same || depth > min(self.cache[hash_index].depth, self.hash_rt) {
                         if self.cache[hash_index].depth == 0 {
                             self.cached_cnt += 1;
                         }
-                        self.cache[hash_index] = EvalHash::new(hash, self.sc_hw(score), depth, HF_HIGH);
+                        self.cache[hash_index] = EvalHash::new(hash, self.sc_hw(score), depth, HF_HIGH, best);
                     }
 
                     if *mov < ME_CAPTURE_MIN {
@@ -472,11 +491,11 @@ impl Search {
         }
 
         // cache usage (2/2)
-        if hash_is_same || depth > min(self.cache[hash_index].depth, 4) {
+        if hash_is_same || depth > min(self.cache[hash_index].depth, self.hash_rt) {
             if self.cache[hash_index].depth == 0 {
                 self.cached_cnt += 1;
             }
-            self.cache[hash_index] = EvalHash::new(hash, self.sc_hw(alpha), depth, hf_cur);	
+            self.cache[hash_index] = EvalHash::new(hash, self.sc_hw(alpha), depth, hf_cur, best);	
         }
 
         alpha  // fail low
@@ -718,23 +737,26 @@ const HF_PRECISE: u8 = 1;
 const HF_LOW: u8 = 2;
 const HF_HIGH: u8 = 4;
 
+#[repr(align(16))]  // 128-bit align
 #[derive(Copy, Clone, Default)]
 struct EvalHash {
     pub hash_upper_part: u32,
     pub hash_lower_part: u32,
     pub score: i16, 
     pub depth: u8,
-    pub flag: u8
+    pub flag: u8,
+    pub mov: u32
 }
 
 impl EvalHash {    
-    pub fn new(hash: u64, score: i16, depth: u8, flag: u8) -> Self {
+    pub fn new(hash: u64, score: i16, depth: u8, flag: u8, mov: u32) -> Self {
         EvalHash {
             hash_upper_part: (hash >> 32) as u32,
             hash_lower_part: hash as u32,
             score,
             depth,
-            flag
+            flag,
+            mov
         }
     }
 
@@ -743,7 +765,7 @@ impl EvalHash {
     }
 
     pub fn calc_cache_size_bits_from_mb(megabytes: u32) -> u8 {
-        let eh = 96;
+        let eh = 128;
         let rsz = ((megabytes as u64) * 8 * 1024 * 1024).div_ceil(eh);
         (63 - rsz.leading_zeros()) as u8
     }

@@ -29,8 +29,12 @@ pub fn uci_loop() -> bool {
                     }
                     match cmd[2].to_lowercase().as_str() {
                         "hash" => {
-                            let mb = cmd[4].parse::<u32>().unwrap().clamp(1, 24576);
+                            let mb = cmd[4].parse::<u32>().unwrap().clamp(1, 32768);
                             engine.set_cache_size(mb);
+                        },
+                        "hashrt" => {
+                            let rt = cmd[4].parse::<u8>().unwrap().clamp(1, 12) - 1;
+                            engine.hash_rt = rt;
                         },
                         _ => {
                             println!("Error (no such option): {}", cmd[2]);
@@ -292,7 +296,8 @@ fn parse_apply_moves(moves: &[&str], engine: &mut Search) {
 fn print_greeting() {
     println!("id name {}", MYNAME);
     println!("id author {}", AUTHOR);
-    println!("option name Hash type spin default 24 min 1 max 24576");
+    println!("option name Hash type spin default 64 min 1 max 32768");
+    println!("option name HashRT type spin default 5 min 1 max 12");
     println!("uciok");
 }
 
