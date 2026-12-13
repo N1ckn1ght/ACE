@@ -279,18 +279,14 @@ impl Search {
         if hash_is_same && !root_node && beta < alpha + 2 {
             let br = self.cache[hash_index];
             if br.depth >= depth {
+                let score = self.sc_hr(br.score);
                 if br.flag & HF_PRECISE != 0 {
-                    if br.score < -EVAL_PRE_MATE {
-                        return br.score + self.ply as i16;
-                    } else if br.score > EVAL_PRE_MATE {
-                        return br.score - self.ply as i16;
-                    }
-                    return br.score;
+                    return score;
                 }
-                if br.flag & HF_LOW != 0 && br.score <= alpha {
+                if br.flag & HF_LOW != 0 && score <= alpha {
                     return alpha;
                 }
-                if br.flag & HF_HIGH != 0 && br.score >= beta {
+                if br.flag & HF_HIGH != 0 && score >= beta {
                     return beta;
                 }
             }
@@ -367,7 +363,7 @@ impl Search {
         if root_node && !self.searchmoves.is_empty() {
             moves.retain(|x| self.searchmoves.contains(x));
         }
-        
+
         if moves.is_empty() {
             if in_check {
                 return -EVAL_MATE + self.ply as i16;
@@ -375,15 +371,13 @@ impl Search {
             return 0;
         }
 
-        // follow principle variation first
-        if self.tpv_flag {
-            self.tpv_flag = false;
-            for mov in moves.iter_mut() {
-                if *mov == self.tpv[0][self.ply] {
-                    self.tpv_flag = true;
-                    *mov |= MFE_PV1;
-                    break;
-                }
+        let tmp_flag = self.tpv_flag;
+        self.tpv_flag = false;
+        for mov in moves.iter_mut() {
+            if *mov == self.tpv[0][self.ply] {
+                self.tpv_flag = tmp_flag;
+                *mov |= MFE_PV1;
+                break;
             }
         }
 
@@ -465,7 +459,7 @@ impl Search {
                         if self.cache[hash_index].depth == 0 {
                             self.cached_cnt += 1;
                         }
-                        self.cache[hash_index] = EvalHash::new(hash, score, depth, HF_HIGH);
+                        self.cache[hash_index] = EvalHash::new(hash, self.sc_hw(score), depth, HF_HIGH);
                     }
 
                     if *mov < ME_CAPTURE_MIN {
@@ -482,7 +476,7 @@ impl Search {
             if self.cache[hash_index].depth == 0 {
                 self.cached_cnt += 1;
             }
-            self.cache[hash_index] = EvalHash::new(hash, alpha, depth, hf_cur);	
+            self.cache[hash_index] = EvalHash::new(hash, self.sc_hw(alpha), depth, hf_cur);	
         }
 
         alpha  // fail low
@@ -557,6 +551,24 @@ impl Search {
         }
 
         alpha  // fail low
+    }
+
+    fn sc_hr(&self, score: i16) -> i16 {
+        if score < -EVAL_PRE_MATE {
+            return score + self.ply as i16;
+        } else if score > EVAL_PRE_MATE {
+            return score - self.ply as i16;
+        }
+        score
+    }
+
+    fn sc_hw(&self, score: i16) -> i16 {
+        if score < -EVAL_PRE_MATE {
+            return score - self.ply as i16;
+        } else if score > EVAL_PRE_MATE {
+            return score + self.ply as i16;
+        }
+        score
     }
 
     fn post(&self, score: i16) {
@@ -849,10 +861,10 @@ mod tests {
         let mut engine = Search::init();
         let eval = HCEval::init(None);
         engine.set_pos(Some("8/1p6/1R3Pk1/3K4/8/8/8/8 w - - 6 91"));
-        let res = engine.go(&eval, 18_000, 64, 1_250_000, None);  // nl is low here
+        let res = engine.go(&eval, 18_000, 64, 1_250_000, None);
         assert!(res.bestmove == "d5e5" || res.bestmove == "d5e6");
         assert_eq!(res.score_type, "mate");
-        assert!(res.score_value >= 6);  // it's fine if it sees it in 8 or something
+        assert!(res.score_value == 6);  // it's now NOT fine if it sees it in 8 or something
     }
 
     #[test]

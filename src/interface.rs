@@ -2,5 +2,5 @@ pub mod uci;
 pub mod xboard;
 
 
-pub const MYNAME: &str = "Akira CE v1.4.5";
+pub const MYNAME: &str = "Akira CE dev-20261213b";
 pub const AUTHOR: &str = "N1ckn1ght";
